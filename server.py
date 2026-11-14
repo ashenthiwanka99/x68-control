@@ -1372,8 +1372,37 @@ URL = "http://127.0.0.1:%d/" % PORT
 ICON = os.path.join(ROOT, "icon.ico")
 
 
+def find_window():
+    """The app's window if one is open: a visible top-level window whose title ends in 'X68 Control'."""
+    u32, found = ctypes.windll.user32, []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        if u32.IsWindowVisible(hwnd):
+            n = u32.GetWindowTextLengthW(hwnd)
+            if n:
+                buf = ctypes.create_unicode_buffer(n + 1)
+                u32.GetWindowTextW(hwnd, buf, n + 1)
+                t = buf.value
+                if t == "X68 Control" or t.endswith("· X68 Control") or "· X68 Control - " in t:
+                    found.append(hwnd)
+        return True
+    u32.EnumWindows(each, 0)
+    return found[0] if found else None
+
+
 def open_window():
-    """Open the app in its own window (Edge app mode: no tabs or address bar), else in the default browser."""
+    """Show the app's window. If one is already open it is brought to the front; otherwise a new one opens
+    (Edge app mode: no tabs or address bar), or the default browser when Edge is missing."""
+    hwnd = find_window()
+    if hwnd:
+        u32 = ctypes.windll.user32
+        if u32.IsIconic(hwnd):
+            u32.ShowWindow(hwnd, 9)                     # restore from minimised
+        u32.keybd_event(0x12, 0, 0, 0)                  # a tap of Alt lets a background app raise a window
+        u32.keybd_event(0x12, 0, 2, 0)
+        u32.SetForegroundWindow(hwnd)
+        return
     for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"), os.environ.get("LocalAppData")):
         exe = os.path.join(base or "", "Microsoft", "Edge", "Application", "msedge.exe")
         if os.path.isfile(exe):
