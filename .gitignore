@@ -1,0 +1,14 @@
+# Your own data: setups, macros, game list, backups. Never published.
+games.json
+macros.json
+auto.json
+opts.json
+history.json
+backups/
+
+# Python
+__pycache__/
+*.pyc
+
+# Design working files
+.taste-skill/

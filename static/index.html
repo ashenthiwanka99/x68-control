@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>X68 Control</title>
+<link rel="icon" href="icon.ico" sizes="any">
+<link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="manifest" href="app.webmanifest">
+<meta name="theme-color" content="#171719">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="side" id="side">
+    <a class="brand" href="#rapid" aria-label="X68 Control">
+      <svg viewBox="0 0 28 28" width="28" height="28" aria-hidden="true"><rect x="1" y="8" width="26" height="14" rx="4" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="6" y="12" width="5" height="6" rx="1.2" fill="var(--accent)"/><rect x="13" y="15" width="3" height="3" rx="1" fill="currentColor"/><rect x="18" y="15" width="3" height="3" rx="1" fill="currentColor"/></svg>
+      <span>X68 Control</span>
+    </a>
+    <nav aria-label="Screens">
+      <a href="#rapid" data-nav="rapid">Gaming</a>
+      <a href="#test" data-nav="test">Key test</a>
+      <a href="#keys" data-nav="keys">Keys</a>
+      <a href="#macros" data-nav="macros">Macros</a>
+      <a href="#lighting" data-nav="lighting">Lighting</a>
+      <a href="#settings" data-nav="settings">Settings</a>
+    </nav>
+    <dl class="device" id="device"></dl>
+  </aside>
+  <header class="top">
+    <button class="menu" id="menu" aria-label="Open menu" aria-expanded="false"><span></span><span></span></button>
+    <div class="title"><h1 id="h1">Gaming</h1><p id="finding"></p></div>
+    <div class="top-actions" id="actions"></div>
+    <div class="conn" id="conn"><i></i><span>Looking for keyboard</span></div>
+  </header>
+  <main id="main" tabindex="-1"></main>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>
