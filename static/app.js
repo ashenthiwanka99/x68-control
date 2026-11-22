@@ -710,4 +710,15 @@ addEventListener("pointerover", e => {
   tipEl.textContent = t.dataset.tip; tipEl.style.left = Math.max(150, Math.min(innerWidth - 150, r.left + r.width / 2)) + "px"; tipEl.style.top = r.top - 8 + "px"; tipEl.className = "tip show";
 });
 addEventListener("pointerdown", () => { tipEl.className = "tip"; });
+$("#fixit").onclick = async e => {
+  if (!S) return toast("The keyboard is not connected", true);
+  if (!await ask("Fix typing problems?", "Take your hands off the keyboard. The app watches every key for 3 seconds, then moves any press, release or Rapid Trigger setting that could make a key repeat.", "Start", false)) return;
+  const b = e.target; b.disabled = true; b.textContent = "Checking keys"; b.classList.add("busy");
+  let r; try { r = await api("/api/fixall", {}); } catch { r = { error: "The keyboard is not answering. Try again." }; }
+  b.disabled = false; b.textContent = "Fix it"; b.classList.remove("busy");
+  if (r.error) return toast(r.error, true);
+  const f = r.fixall || {}, n = f.fixed || 0;
+  took(r, n ? `Fixed ${n} key${n > 1 ? "s" : ""}. Keys drift up to ${mm(f.worst)} mm` : `All keys were already safe. Drift up to ${mm(f.worst)} mm`);
+  if (f.touched && f.touched.length) setTimeout(() => toast(`${f.touched.length} key${f.touched.length > 1 ? "s were" : " was"} pressed during the check and kept old settings. Run Fix it again`, true), 3000);
+};
 load(); setInterval(() => { if (!S) load(); }, 3000); liveLoop();

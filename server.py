@@ -382,12 +382,34 @@ def load_backup(name):
         return json.load(f)
 
 
-def safe_release(a, r):
-    """A release point that works: clearly above the press point (deeper types double letters) and not so
-    close to the top that sensor wobble keeps the key held down (it then repeats by itself)."""
+DRIFT_DEFAULT = 40          # 0.40 mm: assumed for a key whose drift was never measured
+
+
+def safe_release(a, r, n=None):
+    """A release point that works. Without n: clearly above the press point and not at the very top.
+    With n (the key's measured drift, Rapid Trigger off): at least max(0.4 mm, n + 0.3 mm) from the top, so drift
+    at rest cannot press it, and at least max(0.7 mm, n + 0.35 mm) above the press point, so drift while held cannot
+    let it go and press again. Inside that range it sits where both margins are equal."""
+    if n is not None:
+        lo, gap = max(40, n + 30), max(70, n + 35)
+        if lo <= a - gap:
+            if lo <= r <= a - gap:
+                return r
+            return max(lo, min(a - gap, int(round((a + n) / 2 / 5.0)) * 5))
     if r > a - 20 or r < min(30, a // 2):
         return max(5, a - min(50, a // 2))
     return r
+
+
+def drift_map():
+    """Each key's worst measured drift in 0.01 mm (a default where never measured)."""
+    d = load_json(os.path.join(os.path.dirname(os.path.abspath(__file__)), "opts.json"), {}).get("drift") or {}
+    return [min(100, int(d.get(str(i), DRIFT_DEFAULT))) for i in range(N)]
+
+
+def safe_releases(act, rel, mode):
+    dm = drift_map()
+    return [safe_release(a, r, None if m & 0x80 else dm[i]) for i, (a, r, m) in enumerate(zip(act, rel, mode))]
 
 
 def guard_release():
@@ -487,7 +509,7 @@ def save_game(name):
         g = {"name": name, "builtin": False}
         for key, op in GAME_TABLES:
             g[key] = read_table(op, op != OP_MODE)
-        g["release"] = [safe_release(a, r) for a, r in zip(g["actuation"], g["release"])]
+        g["release"] = safe_releases(g["actuation"], g["release"], g["mode"])
         g["snap"], g["rate"] = read_snap(g["mode"]), read_rate()
     old = saved_games()                              # keep the setup's place in the list
     at = next((n for n, x in enumerate(old) if x["name"].lower() == name.lower()), len(old))
@@ -522,7 +544,7 @@ def apply_game(name):
     if g is None:
         raise ValueError("no such setup")
     last_setup[0] = name
-    g = dict(g, release=[safe_release(a, r) for a, r in zip(g["actuation"], g["release"])])
+    g = dict(g, release=safe_releases(g["actuation"], g["release"], g["mode"]))
     with lock:
         for key, op in GAME_TABLES:
             if read_table(op, op != OP_MODE) != g[key]:
@@ -921,6 +943,7 @@ def apply_keys(body):
                 dead[i] = max(0, min(100, int(body["dead"])))
             if "rt" in body:
                 mode[i] = (mode[i] & 0x7F) | (0x80 if body["rt"] else 0)
+        rel[:] = safe_releases(act, rel, mode)            # keep every release point clear of its key's drift
         new = (act, rel, rtp, rtl, dead, mode)
         ops = (OP_ACT, OP_REL, OP_RT_PRESS, OP_RT_LIFT, OP_DEAD, OP_MODE)
         for o, n_, op in zip(old, new, ops):
@@ -1130,6 +1153,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._guard(lambda: (write_light(body), time.sleep(0.2), note_lighting(), state())[3])
         if path == "/api/setup":
             return self._guard(lambda: edit_setup(body))
+        if path == "/api/fixall":
+            return self._guard(fix_all)
         if path == "/api/health":
             return self._guard(lambda: (health_check(), state())[1])
         if path == "/api/import":
@@ -1316,13 +1341,76 @@ health_state = {"time": None, "fixed": 0, "checked": 0, "keys": [], "error": Non
 def health_check():
     """Look at every key's press and release point and repair any release point that would repeat letters."""
     with lock:
-        act, rel = read_table(OP_ACT), read_table(OP_REL)
-        fixed = [safe_release(a, r) for a, r in zip(act, rel)]
+        act, rel, mode = read_table(OP_ACT), read_table(OP_REL), read_table(OP_MODE, two_byte=False)
+        fixed = safe_releases(act, rel, mode)
         bad = sorted(i for i in KEY_INDEXES if fixed[i] != rel[i])
         if fixed != rel:
             write_table(OP_REL, fixed)
         health_state.update(time=time.strftime("%Y-%m-%d %H:%M"), fixed=len(bad), checked=len(KEY_INDEXES), keys=bad, error=None)
     return health_state
+
+
+def measure_drift(seconds=3.0):
+    """Watch every key's sensor at rest and remember the worst drift seen. Keys pressed meanwhile are skipped."""
+    peak, touched, count = [0] * N, set(), 0
+    with lock:
+        quiet()
+        t0 = time.time()
+        while time.time() - t0 < seconds:
+            v = u16(b"".join(xfer([GET_MULTI, OP_LIVE, 1, pg], delay=0.001) for pg in range(5)))[:N]
+            if max(v) > 400:                             # a reply mixed up with another: skip it
+                continue
+            count += 1
+            for i in KEY_INDEXES:
+                if v[i] >= 100:
+                    touched.add(i)
+                elif v[i] > peak[i]:
+                    peak[i] = v[i]
+    if count < 20:
+        raise ValueError("Could not read the key sensors. Try again.")
+    o = load_opts()
+    d = o.setdefault("drift", {})
+    for i in KEY_INDEXES:
+        if i not in touched:
+            d[str(i)] = min(100, max(int(d.get(str(i), 0)), peak[i]))
+    save_json(OPTS, o)
+    return touched
+
+
+def fix_all():
+    """Measure drift, then make every key safe: release point clear of drift on both sides (the press point
+    moves deeper only when the gap cannot fit), Rapid Trigger sensitivity above drift."""
+    touched = measure_drift()
+    with lock:
+        act, rel = read_table(OP_ACT), read_table(OP_REL)
+        rtp, rtl, mode = read_table(OP_RT_PRESS), read_table(OP_RT_LIFT), read_table(OP_MODE, two_byte=False)
+        dm, per = drift_map(), {}
+        for i in sorted(KEY_INDEXES):
+            n, x, a = dm[i], {}, act[i]
+            if mode[i] & 0x80:
+                need = min(150, -(-(n + 15) // 5) * 5)
+                if rtp[i] < need:
+                    x["rtPress"] = need
+                if rtl[i] < need:
+                    x["rtLift"] = need
+                r = safe_release(a, rel[i])
+            else:
+                lo, gap = max(40, n + 30), max(70, n + 35)
+                if lo > a - gap:
+                    a = min(340, -(-(lo + gap) // 10) * 10)
+                    x["actuation"] = a
+                r = safe_release(a, rel[i], n)
+            if r != rel[i]:
+                x["release"] = r
+            if x:
+                per[str(i)] = x
+        out = keeping(lambda: apply_keys({"indices": [int(k) for k in per], "perKey": per})) if per else state()
+        health_state.update(time=time.strftime("%Y-%m-%d %H:%M"), fixed=len(per), checked=len(KEY_INDEXES),
+                            keys=sorted(int(k) for k in per), error=None)
+        out["health"] = dict(health_state)
+        out["fixall"] = {"fixed": len(per), "touched": sorted(touched), "worst": max(dm[i] for i in KEY_INDEXES),
+                         "pressMoved": sorted(int(k) for k, x in per.items() if "actuation" in x)}
+        return out
 
 
 def startup_check():
