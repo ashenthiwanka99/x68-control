@@ -72,6 +72,7 @@ Changes made while one of your own setups is active are saved into that setup au
 
 - The app only reads and writes the keyboard's **settings** over USB HID. It contains no firmware-update code.
 - Hall-effect sensors drift a little at rest. A release point too close to the top, or a Rapid Trigger sensitivity smaller than a key's wobble, makes keys repeat or fire by themselves. The app guards against both and marks problem keys.
+- A key's reading also jumps for a moment while it moves. With less than about 1.1 mm between the press and release points, a fast press can let go and press again, so one tap types two letters (8 in 90 taps at 8000 Hz on a tested board, none in 133 with a 1.1 mm gap). The app keeps that gap wherever the press point leaves room for it.
 - **Factory reset** is implemented but has not been tested. A backup is saved first. Treat it as a last resort.
 - Run only **one** program that talks to the keyboard at a time.
 - If something goes wrong, restore **First start of this app** from **Settings → Backups**.

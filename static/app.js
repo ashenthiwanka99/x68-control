@@ -382,7 +382,7 @@ function testPanels() {
   const wob = KEYS.map(k => [k, T.rest[k.idx] || 0]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 5);
   $("#twobble").innerHTML = `<div class="card-head"><h2>Resting wobble</h2><span class="faint">largest first</span></div>` + (wob.length ?
     `<table><tbody>${wob.map(([k, v]) => `<tr><td>${esc(name(k))}<span class="bar" style="width:${Math.min(100, v)}%"></span></td><td class="num">${mm(v)} <span class="faint">mm</span></td></tr>`).join("")}</tbody></table>` :
-    `<p class="empty">No movement seen on untouched keys.</p>`) + `<p class="faint" style="margin-top:12px">Movement the sensors report with nothing touching the key. Under 1.0 mm is safe with a 1.5 mm release point.</p>`;
+    `<p class="empty">No movement seen on untouched keys.</p>`) + `<p class="faint" style="margin-top:12px">Movement the sensors report with nothing touching the key. The app keeps each key's release point at least 0.3 mm above its measured wobble.</p>`;
 }
 function onLive(v) {
   live = v;

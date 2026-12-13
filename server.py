@@ -385,17 +385,24 @@ def load_backup(name):
 DRIFT_DEFAULT = 40          # 0.40 mm: assumed for a key whose drift was never measured
 
 
+WIDE_GAP = 110              # 1.10 mm between press and release. Measured 13 Dec 2026 at 8000 Hz: a 0.80-0.95 mm
+                            # gap let 8 of 90 presses type twice, a 1.10-1.50 mm gap let none of 133.
+
+
 def safe_release(a, r, n=None):
     """A release point that works. Without n: clearly above the press point and not at the very top.
     With n (the key's measured drift, Rapid Trigger off): at least max(0.4 mm, n + 0.3 mm) from the top, so drift
-    at rest cannot press it, and at least max(0.7 mm, n + 0.35 mm) above the press point, so drift while held cannot
-    let it go and press again. Inside that range it sits where both margins are equal."""
+    at rest cannot press it, and at least 1.1 mm above the press point (max(0.7 mm, n + 0.35 mm) when a light press
+    point leaves no room for that). A key's reading jumps for a moment while it moves, and a narrower gap lets one
+    press let go and press again: a letter typed twice. Inside that range it sits in the middle."""
     if n is not None:
-        lo, gap = max(40, n + 30), max(70, n + 35)
+        lo, gap = max(40, n + 30), max(WIDE_GAP, n + 35)
+        if lo > a - gap:
+            gap = max(70, n + 35)
         if lo <= a - gap:
             if lo <= r <= a - gap:
                 return r
-            return max(lo, min(a - gap, int(round((a + n) / 2 / 5.0)) * 5))
+            return int(round((lo + a - gap) / 2 / 5.0)) * 5
     if r > a - 20 or r < min(30, a // 2):
         return max(5, a - min(50, a // 2))
     return r
