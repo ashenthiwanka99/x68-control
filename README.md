@@ -15,9 +15,11 @@ It runs entirely on your own PC. Nothing is sent anywhere, there is no account, 
 - **Setup extras.** Lock the Windows key per game, give a setup its own lighting, and go back to earlier versions of a setup.
 - **Macros.** Record keys and mouse buttons, or type text and have it turned into a macro. Put a macro on a key or an Fn combination, in every setup or only in the games you choose.
 - **Key test.** Live travel for every key, double-press detection, and resting sensor wobble.
+- **Typing check.** Type a line and press your game keys for 40 seconds. The app lists every key that typed twice and fixes it one step at a time; run the check again until it is clean.
 - **Problem keys.** Keys with unsafe settings get a red dot, an explanation on hover, and a one-click fix.
+- **Fix it.** One button watches every key at rest for 3 seconds, repairs the setup on the keyboard and every saved setup, then offers the typing check.
 - **Key remapping**, **lighting** (built-in effects and per-key colours), **backups**, and **export / import** of everything in one file.
-- **Health check.** At every start and setup change the app checks each key's press and release point and repairs values that would make keys repeat.
+- **Health check.** At every start and setup change the app checks each key's press point, release point and Rapid Trigger settings and repairs values that would make keys repeat or fire twice.
 - **Tray icon and its own window.** Starts with Windows if you want it to.
 
 ## Requirements
@@ -60,7 +62,7 @@ On the **Gaming** screen, in **Your games**, switch on **Start with Windows, hid
 | Screen | What it is for |
 |---|---|
 | **Gaming** | Pick a setup, select keys on the keyboard (click or drag), set press point and Rapid Trigger, add last-key-wins pairs, set polling rate, link setups to games |
-| **Key test** | See live key travel, find double presses and wobbling sensors |
+| **Key test** | See live key travel, find double presses and wobbling sensors, run the typing check |
 | **Keys** | Change what a key does, on the normal layer or with Fn held |
 | **Macros** | Record, name, edit and delete macros; choose the key and the games each one works in |
 | **Lighting** | Effects, brightness, speed, per-key colours |
@@ -73,6 +75,7 @@ Changes made while one of your own setups is active are saved into that setup au
 - The app only reads and writes the keyboard's **settings** over USB HID. It contains no firmware-update code.
 - Hall-effect sensors drift a little at rest. A release point too close to the top, or a Rapid Trigger sensitivity smaller than a key's wobble, makes keys repeat or fire by themselves. The app guards against both and marks problem keys.
 - A key's reading also jumps for a moment while it moves. With less than about 1.1 mm between the press and release points, a fast press can let go and press again, so one tap types two letters (8 in 90 taps at 8000 Hz on a tested board, none in 133 with a 1.1 mm gap). The app keeps that gap wherever the press point leaves room for it.
+- Rapid Trigger has the same problem at fine settings. On the tested board, 0.50 to 0.75 mm sensitivity with a 1.0 mm press point made Q, 1, 2 and Ctrl fire two or three times per press. With 1.05 mm sensitivity and a 1.5 mm press point, 2 presses in 50 still fired twice. So the app keeps Rapid Trigger sensitivity at 1.05 mm or more and its press point at 1.5 mm or deeper, and the built-in Shooter setups use it on W A S D only. The typing check finds keys that still misfire.
 - **Factory reset** is implemented but has not been tested. A backup is saved first. Treat it as a last resort.
 - Run only **one** program that talks to the keyboard at a time.
 - If something goes wrong, restore **First start of this app** from **Settings → Backups**.

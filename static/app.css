@@ -348,3 +348,11 @@ dialog.ask #ask-n { margin-top: 8px; }
 dialog.ask .asklist { max-height: 50vh; overflow: auto; margin-top: 16px; }
 dialog.ask .asklist .setrow:first-child { border-top: 0; }
 aside .setrow { gap: 14px; }
+
+/* typing check (Key test screen) */
+.check { margin-bottom: var(--gap); }
+.check .check-line { margin: 14px 0; padding: 12px 14px; border-radius: var(--radius-key); background: var(--raised); font-size: 17px; user-select: none; }
+.check table { margin-top: 14px; }
+.check .neg { color: var(--negative); font-weight: 600; }
+.pill.good { background: var(--pill-positive-bg); color: var(--positive); }
+.check th + th, .check td + td { padding-left: 20px; }
