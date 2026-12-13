@@ -28,7 +28,7 @@ let gtab = "games", clip = null;
 const sel = new Set();              // selected matrix indices (Rapid Trigger)
 let draft = null;                   // unsaved panel values
 let live = new Array(126).fill(0);
-const T = { seen: new Set(), sensor: {}, press: {}, dbl: {}, up: {}, order: [], rest: {}, was: {}, quiet: {} };
+const T = { seen: new Set(), sensor: {}, press: {}, dbl: {}, up: {}, evt: {}, order: [], rest: {}, was: {}, quiet: {} };
 // Wobble readings are kept in the browser, so a refresh does not forget which keys wobble.
 const REST_KEY = "x68-rest", REST_DAYS = 7;
 try { const r = JSON.parse(localStorage.getItem(REST_KEY) || "null"); if (r && Date.now() - r.t < REST_DAYS * 864e5) T.rest = r.v; } catch { }
@@ -38,6 +38,10 @@ function keepRest(clear) {
 }
 try { restT = JSON.parse(localStorage.getItem(REST_KEY) || "{}").t || 0; } catch { }
 const CHATTER = 30;                 // ms: a new press this soon after the same key's release is not a finger   // key test counters
+// Limits the bridge enforces: Rapid Trigger sensitivity and press point, and the press-release gap (0.01 mm)
+const LIM = () => (S && S.limits) || { rtSens: 105, rtPress: 150, gap: 110 };
+const CHECK_SECONDS = 40, CHECK_LINE = "the quick brown fox jumps over the lazy dog";
+let check = null, checkNext = false;  // the typing check on the Key test screen
 let slot = 0, macroDraft = null, recording = null;
 const FNKEY = 59;
 
@@ -71,7 +75,8 @@ const rtOn = i => (S.mode[i] & 0x80) !== 0;
 const badKeys = () => KEYS.filter(k => S.release[k.idx] >= S.actuation[k.idx] || S.release[k.idx] < Math.min(30, S.actuation[k.idx] / 2));
 function startDraft() {
   const i = [...sel][0];
-  draft = sel.size ? { actuation: S.actuation[i], rt: rtOn(i), rtPress: S.rtPress[i], rtLift: S.rtLift[i], dead: S.dead[i], dirty: false } : null;
+  const L = LIM();                                 // Rapid Trigger values below the limits are never used: show the limit
+  draft = sel.size ? { actuation: S.actuation[i], rt: rtOn(i), rtPress: Math.max(S.rtPress[i], L.rtSens), rtLift: Math.max(S.rtLift[i], L.rtSens), dead: S.dead[i], dirty: false } : null;
 }
 // Problems the app can see on a key. Each has a plain description and an automatic fix.
 function issues(k) {
@@ -92,15 +97,36 @@ async function fixKeys(ks, btn) {
     const i = k.idx, rest = T.rest[i] || 0, p = perKey[i] = {};
     let act = S.actuation[i];
     for (const x of issues(k)) {
-      if (x.id === "double") { act = 200; p.actuation = 200; p.rt = false; delete T.dbl[i]; }   // back to safe typing settings
+      if (x.id === "double") { act = doubleFix(i, act, p); delete T.dbl[i]; }   // one step safer
       if (x.id === "near" && act <= rest + 20) { act = Math.min(320, Math.ceil((rest + 50) / 10) * 10); p.actuation = act; }
-      if (x.id === "wobble") { const v = Math.min(150, Math.ceil((rest + 6) / 5) * 5); p.rtPress = Math.max(S.rtPress[i], v); p.rtLift = Math.max(S.rtLift[i], v); }
+      if (x.id === "wobble") { const v = Math.min(150, Math.ceil((rest + 6) / 5) * 5); p.rtPress = Math.max(p.rtPress || S.rtPress[i], v); p.rtLift = Math.max(p.rtLift || S.rtLift[i], v); }
     }
     p.release = autoRelease(act);
   }
-  took(await api("/api/keys", { indices: ks.map(k => k.idx), perKey }), `Fixed ${ks.length} key${ks.length > 1 ? "s" : ""}`);
+  const r = await api("/api/keys", { indices: ks.map(k => k.idx), perKey });
+  took(r, `Fixed ${ks.length} key${ks.length > 1 ? "s" : ""}`);
   startDraft(); panel();
+  return r;
 }
+// One step safer for a key that typed twice. Rapid Trigger gets coarser (0.2 mm a step) and goes off once it is
+// as coarse as it gets; a normal key gets a deeper press point, which leaves room for a wider press-release gap.
+function doubleFix(i, act, p) {
+  const L = LIM();
+  if (rtOn(i)) {
+    const s = Math.min(S.rtPress[i], S.rtLift[i]);
+    if (s < 150) { p.rtPress = p.rtLift = Math.min(150, Math.max(L.rtSens, s + 20)); act = Math.max(act, L.rtPress); }
+    else { p.rt = false; act = Math.max(act, 200); }
+  } else act = act < 200 ? 200 : Math.min(300, act + 20);
+  p.actuation = act;
+  return act;
+}
+function fixText(i) {
+  const p = {}, act = doubleFix(i, S.actuation[i], p);
+  if (p.rt === false) return `Rapid Trigger off, press ${mm(act, 1)} mm`;
+  if (p.rtPress) return `Rapid Trigger ${mm(p.rtPress)} mm, press ${mm(act, 1)} mm`;
+  return `Press ${mm(act, 1)} mm, wider gap`;
+}
+const setting = i => rtOn(i) ? `Rapid Trigger ${mm(Math.min(S.rtPress[i], S.rtLift[i]))} mm, press ${mm(S.actuation[i], 1)} mm` : `Press ${mm(S.actuation[i], 1)} mm, release ${mm(S.release[i])} mm`;
 // The dot on problem keys, their hover text, and the Fix button at the top (Gaming and Key test)
 function markIssues() {
   if (!S || (screen !== "rapid" && screen !== "test")) return;
@@ -313,8 +339,8 @@ function panel() {
   const p = $("#panel"); if (!p) return;
   if (!sel.size || !draft) {
     p.innerHTML = `<h2>No keys selected</h2><p class="sub" style="margin-top:8px">Pick keys on the keyboard to set where they press, and whether Rapid Trigger is on.</p>
-      <dl class="kv" style="margin-top:20px"><dt>Movement keys</dt><dd>Rapid Trigger, 0.5 mm</dd><dt>Typing keys</dt><dd>Fixed, 1.5 to 2.0 mm</dd></dl>
-      <p class="faint" style="margin-top:16px">Sensors on this keyboard wobble by up to 0.5 mm at rest, so settings finer than that can misfire.</p>`;
+      <dl class="kv" style="margin-top:20px"><dt>Movement keys</dt><dd>Rapid Trigger ${mm(LIM().rtSens)} mm, press ${mm(LIM().rtPress, 1)} mm</dd><dt>Other keys</dt><dd>Fixed, 2.0 mm</dd></dl>
+      <p class="faint" style="margin-top:16px">A key's reading jumps for a moment while it moves. Rapid Trigger finer than ${mm(LIM().rtSens)} mm or a press point shallower than ${mm(LIM().rtPress, 1)} mm makes keys fire twice, so the app does not allow it. Fix it at the top also checks your typing.</p>`;
     return;
   }
   const d = draft, rel = autoRelease(d.actuation), ks = [...sel].map(i => BY_IDX[i]).filter(Boolean);
@@ -326,10 +352,10 @@ function panel() {
     ${probs.length ? `<div class="problem"><p>${ks.length === 1 ? probs.map(x => esc(x.x.text)).join("<br>") : `${new Set(probs.map(x => x.k)).size} of these keys have a problem.<br>` + probs.slice(0, 4).map(x => `${esc(name(x.k))}: ${esc(x.x.text)}`).join("<br>") + (probs.length > 4 ? `<br>And ${probs.length - 4} more.` : "")}</p><button class="btn" id="kfix">Fix automatically</button></div>` : ""}
     <div class="gauge"><div class="col"><span class="live" id="glive" style="height:0"></span>${d.rt ? `<span class="z" style="top:${y(d.actuation)};bottom:0"></span>` : ""}<span class="r" style="top:${y(rel)}"></span><span class="a" style="top:${y(d.actuation)}"></span></div>
     <div class="marks"><span style="top:0;transform:none">Top, 0 mm</span><span style="top:${y(rel)}">Releases <b>${mm(rel)} mm</b></span><span style="top:${y(Math.max(d.actuation, rel + 28))}">Presses <b>${mm(d.actuation)} mm</b></span><span style="top:100%;transform:translateY(-100%)">Bottom, ${mm(TRAVEL, 1)} mm</span></div></div>
-    <div class="field"><label for="f-act">Press point<output>${mm(d.actuation)} <small>mm</small></output></label><input id="f-act" type="range" min="20" max="320" step="5" value="${d.actuation}"></div>
+    <div class="field"><label for="f-act">Press point<output>${mm(d.actuation)} <small>mm</small></output></label><input id="f-act" type="range" min="${d.rt ? LIM().rtPress : 20}" max="320" step="5" value="${d.actuation}"></div>
     <div class="field"><div class="switch"><label for="f-rt" style="margin:0">Rapid Trigger</label><input id="f-rt" type="checkbox" ${d.rt ? "checked" : ""}></div><p class="hint">Re-presses as soon as the key changes direction, without returning to the press point.</p></div>
-    <div class="field"><label for="f-rtp">Press again after<output>${mm(d.rtPress)} <small>mm down</small></output></label><input id="f-rtp" type="range" min="10" max="150" step="5" value="${d.rtPress}" ${d.rt ? "" : "disabled"}></div>
-    <div class="field"><label for="f-rtl">Release after<output>${mm(d.rtLift)} <small>mm up</small></output></label><input id="f-rtl" type="range" min="10" max="150" step="5" value="${d.rtLift}" ${d.rt ? "" : "disabled"}>
+    <div class="field"><label for="f-rtp">Press again after<output>${mm(d.rtPress)} <small>mm down</small></output></label><input id="f-rtp" type="range" min="${LIM().rtSens}" max="150" step="5" value="${d.rtPress}" ${d.rt ? "" : "disabled"}></div>
+    <div class="field"><label for="f-rtl">Release after<output>${mm(d.rtLift)} <small>mm up</small></output></label><input id="f-rtl" type="range" min="${LIM().rtSens}" max="150" step="5" value="${d.rtLift}" ${d.rt ? "" : "disabled"}>
       ${d.rt && noise && Math.min(d.rtPress, d.rtLift) <= noise ? `<p class="hint warn">Measured wobble on ${ks.length === 1 ? "this key" : "these keys"} is ${mm(noise)} mm. Keep both above it.</p>` : ""}</div>
     <div class="field"><label for="f-dead">Bottom dead zone<output>${mm(d.dead)} <small>mm</small></output></label><input id="f-dead" type="range" min="0" max="100" step="5" value="${d.dead}"></div>
     <div class="panel-foot"><button class="btn" id="revert" ${d.dirty ? "" : "disabled"}>Revert</button><button class="btn primary" id="apply" ${d.dirty ? "" : "disabled"}>Apply to keyboard</button></div>
@@ -346,7 +372,11 @@ function panel() {
     });
     el.addEventListener("change", () => { panel(); $(id).focus(); });
   };
-  bind("#f-act", "actuation", t => +t.value); bind("#f-rtp", "rtPress", t => +t.value); bind("#f-rtl", "rtLift", t => +t.value); bind("#f-dead", "dead", t => +t.value); bind("#f-rt", "rt", t => t.checked);
+  bind("#f-act", "actuation", t => +t.value); bind("#f-rtp", "rtPress", t => +t.value); bind("#f-rtl", "rtLift", t => +t.value); bind("#f-dead", "dead", t => +t.value);
+  bind("#f-rt", "rt", t => {                      // Rapid Trigger on: lift the values to the limits the bridge keeps
+    if (t.checked) { const L = LIM(); d.actuation = Math.max(d.actuation, L.rtPress); d.rtPress = Math.max(d.rtPress, L.rtSens); d.rtLift = Math.max(d.rtLift, L.rtSens); }
+    return t.checked;
+  });
   $("#revert").onclick = () => { startDraft(); panel(); };
   if ($("#kfix")) $("#kfix").onclick = e => fixKeys(ks.filter(k => issues(k).length), e.target);
   $("#copy").onclick = () => { clip = { actuation: d.actuation, rt: d.rt, rtPress: d.rtPress, rtLift: d.rtLift, dead: d.dead }; toast("Settings copied. Select other keys and paste"); panel(); };
@@ -361,12 +391,75 @@ function panel() {
 
 /* ---------- Key test ---------- */
 function test(main) {
-  $("#actions").innerHTML = `<button class="btn" id="reset">Start over</button>`;
-  $("#reset").onclick = () => { T.seen.clear(); T.sensor = {}; T.press = {}; T.dbl = {}; T.up = {}; T.order = []; T.rest = {}; restT = 0; keepRest(true); render(); };
+  $("#actions").innerHTML = `<button class="btn" id="reset">Start over</button><button class="btn primary" id="tcheck">Check for doubles</button>`;
+  $("#reset").onclick = () => { stopCheck(); check = null; T.seen.clear(); T.sensor = {}; T.press = {}; T.dbl = {}; T.up = {}; T.order = []; T.rest = {}; restT = 0; keepRest(true); render(); };
+  $("#tcheck").onclick = startCheck;
   const cols = h(`<div class="cols"><section class="card"><div class="card-head"><h2>Live travel</h2><span class="sub" id="tcount"></span></div></section><aside><section class="card" id="tdouble"></section><section class="card" id="twobble"></section></aside></div>`);
   cols.firstElementChild.append(board(k => `<span class="fill"></span><span class="lab">${esc(k.label)}</span><span class="val"></span>`),
     h(`<div class="legend"><span><i class="f"></i>How far the key is down</span><span><i class="w"></i>Past its press point</span><span>Keys you have pressed turn white in name.</span></div>`));
-  main.append(cols); testPanels();
+  main.append(h(`<section class="card check" id="tcheckcard" hidden></section>`), cols); testPanels(); checkCard();
+  if (checkNext) { checkNext = false; startCheck(); }
+}
+/* ---------- Typing check: type and press game keys for a while, see which keys typed twice, fix them ---------- */
+function startCheck() {
+  stopCheck();
+  T.press = {}; T.dbl = {}; T.up = {}; T.evt = {}; T.order = [];
+  check = { end: performance.now() + CHECK_SECONDS * 1000, done: false, fixed: null };
+  check.timer = setInterval(() => performance.now() >= check.end ? endCheck() : checkCount(), 250);
+  if (document.activeElement) document.activeElement.blur();   // keys must reach the page, not a button
+  checkCard(); testPanels(); markIssues();
+}
+function stopCheck() { if (check && check.timer) { clearInterval(check.timer); check.timer = null; } }
+function endCheck() { if (!check) return; stopCheck(); check.done = true; checkCard(); testPanels(); markIssues(); }
+function checkStats() {
+  const pressed = KEYS.filter(k => T.press[k.idx]), bad = KEYS.filter(k => T.dbl[k.idx]);
+  return { bad, presses: pressed.reduce((n, k) => n + T.press[k.idx], 0), dbls: bad.reduce((n, k) => n + T.dbl[k.idx], 0) };
+}
+function checkCount() {                          // while the check runs: only the numbers change
+  const c = $("#tcheckcard"); if (!c || !check || check.done) return;
+  const { presses, dbls } = checkStats();
+  $("#cleft", c).textContent = `${Math.max(0, Math.ceil((check.end - performance.now()) / 1000))} s left`;
+  $("#cnums", c).innerHTML = `${presses} presses · ${dbls ? `<b class="neg">${dbls} typed twice</b>` : "nothing typed twice yet"}`;
+}
+function checkCard() {
+  const c = $("#tcheckcard"); if (!c) return;
+  c.hidden = !check; if (!check) return;
+  const again = `<button class="btn" id="cagain">Check again</button>`;
+  if (!check.done) {
+    c.innerHTML = `<div class="card-head"><h2>Typing check</h2><span class="sub" id="cleft"></span></div>
+      <p class="sub">Type this line a few times, then press your game keys the way you play: taps, holds and quick strafes. Press Ctrl and Shift on their own, not with other keys.</p>
+      <p class="check-line">${CHECK_LINE}</p>
+      <div class="panel-foot foot-end" style="align-items:center"><span class="sub" id="cnums" style="margin-right:auto"></span><button class="btn" id="cstop">Done</button></div>`;
+    $("#cstop", c).onclick = endCheck; checkCount(); return;
+  }
+  const { bad, presses, dbls } = checkStats(), rate = S.rate || 0;
+  if (check.fixed) {
+    c.innerHTML = `<div class="card-head"><h2>Typing check</h2><span class="pill good">Fixed</span></div>
+      <p class="sub">Moved one step safer: ${esc(check.fixed.join(", "))}. Run the check again to confirm. Repeat until nothing types twice.</p>
+      <div class="panel-foot foot-end">${again}</div>`;
+  } else if (!presses) {
+    c.innerHTML = `<div class="card-head"><h2>Typing check</h2></div><p class="sub">No keys reached the app. Keep this window in front while you type.</p><div class="panel-foot foot-end">${again}</div>`;
+  } else if (!bad.length) {
+    c.innerHTML = `<div class="card-head"><h2>Typing check</h2><span class="pill good">${presses} presses</span></div>
+      <p class="sub">No key typed twice. The setup on the keyboard${S.activeGame ? ` (${esc(S.activeGame)})` : ""} is fine at ${rate} Hz.</p><div class="panel-foot foot-end">${again}</div>`;
+  } else {
+    c.innerHTML = `<div class="card-head"><h2>Typing check</h2><span class="pill bad">${dbls} typed twice in ${presses} presses</span></div>
+      <table><thead><tr><th>Key</th><th class="num">Presses</th><th class="num">Twice</th><th>Now</th><th>Fix</th></tr></thead><tbody>
+      ${bad.map(k => `<tr><td>${esc(name(k))}</td><td class="num">${T.press[k.idx]}</td><td class="num"><span class="pill bad">${T.dbl[k.idx]}</span></td><td class="sub">${setting(k.idx)}</td><td class="sub">${fixText(k.idx)}</td></tr>`).join("")}</tbody></table>
+      ${rate > 1000 ? `<p class="sub" style="margin-top:12px">The keyboard is at ${rate} Hz. On a tested X68 HE, 1000 Hz typed about 9 times fewer doubles.</p>` : ""}
+      <div class="panel-foot foot-end">${again}${rate > 1000 ? `<button class="btn" id="crate">Use 1000 Hz</button>` : ""}<button class="btn primary" id="cfix">Fix ${bad.length} key${bad.length > 1 ? "s" : ""}</button></div>
+      <p class="faint" style="margin-top:12px">Each fix moves a key one step safer and is kept in your setup. Then run the check again.</p>`;
+    $("#cfix", c).onclick = async e => {
+      const names = bad.map(k => name(k)), r = await fixKeys(bad, e.target);
+      if (r && !r.error && check) { check.fixed = names; checkCard(); }
+    };
+    if ($("#crate", c)) $("#crate", c).onclick = async e => { e.target.disabled = true; e.target.textContent = "Writing"; took(await api("/api/rate", { rate: 1000 }), "Polling rate set to 1000 Hz"); };
+  }
+  $("#cagain", c).onclick = startCheck;
+}
+// A last-key-wins pair lets go of one key when the other goes down: not a double.
+function pairMoved(i, t0, t1) {
+  return (S && S.snap || []).some(([a, b]) => (a === i || b === i) && (T.evt[a === i ? b : a] || -1e9) >= t0 - 5 && (T.evt[a === i ? b : a] || -1e9) <= t1 + 5);
 }
 function testPanels() {
   if (screen !== "test" || !$("#tdouble")) return;
@@ -693,14 +786,16 @@ addEventListener("keydown", e => {
   if (screen !== "test" || e.repeat || e.code === "F5" || e.code === "F12") return;
   const k = BY_CODE[e.code]; if (!k) return;
   e.preventDefault(); const i = k.idx;
+  if (check && check.done) return;               // results stay as they were until the next check
   T.press[i] = (T.press[i] || 0) + 1; T.seen.add(i);
-  if (T.up[i] && e.timeStamp - T.up[i] < CHATTER) T.dbl[i] = (T.dbl[i] || 0) + 1;
+  if (T.up[i] && e.timeStamp - T.up[i] < CHATTER && !pairMoved(i, T.up[i], e.timeStamp)) T.dbl[i] = (T.dbl[i] || 0) + 1;
+  T.evt[i] = e.timeStamp;
   T.order = [i, ...T.order.filter(x => x !== i)].slice(0, 20);
   testPanels(); markIssues();
 });
 addEventListener("keyup", e => {
   if (recording && screen === "macros") { e.preventDefault(); return recKey(e, false); }
-  const k = BY_CODE[e.code]; if (screen === "test" && k) T.up[k.idx] = e.timeStamp;
+  const k = BY_CODE[e.code]; if (screen === "test" && k) T.up[k.idx] = T.evt[k.idx] = e.timeStamp;
 });
 const tipEl = h(`<div class="tip" role="tooltip"></div>`); document.body.append(tipEl);
 addEventListener("pointerover", e => {
@@ -712,13 +807,17 @@ addEventListener("pointerover", e => {
 addEventListener("pointerdown", () => { tipEl.className = "tip"; });
 $("#fixit").onclick = async e => {
   if (!S) return toast("The keyboard is not connected", true);
-  if (!await ask("Fix typing problems?", "Take your hands off the keyboard. The app watches every key for 3 seconds, then moves any press, release or Rapid Trigger setting that could make a key repeat.", "Start", false)) return;
+  if (!await ask("Fix typing problems?", "Take your hands off the keyboard. The app watches every key for 3 seconds, then moves any press, release or Rapid Trigger setting that could make a key repeat, in every setup. After that, a 40-second typing check finds keys that still type twice.", "Start", false)) return;
   const b = e.target; b.disabled = true; b.textContent = "Checking keys"; b.classList.add("busy");
   let r; try { r = await api("/api/fixall", {}); } catch { r = { error: "The keyboard is not answering. Try again." }; }
   b.disabled = false; b.textContent = "Fix it"; b.classList.remove("busy");
   if (r.error) return toast(r.error, true);
-  const f = r.fixall || {}, n = f.fixed || 0;
-  took(r, n ? `Fixed ${n} key${n > 1 ? "s" : ""}. Keys drift up to ${mm(f.worst)} mm` : `All keys were already safe. Drift up to ${mm(f.worst)} mm`);
-  if (f.touched && f.touched.length) setTimeout(() => toast(`${f.touched.length} key${f.touched.length > 1 ? "s were" : " was"} pressed during the check and kept old settings. Run Fix it again`, true), 3000);
+  const f = r.fixall || {}, n = f.fixed || 0, sets = f.setups || [];
+  took(r, (n ? `Fixed ${n} key${n > 1 ? "s" : ""}` : "Keys at rest are safe") + (sets.length ? `. Repaired ${sets.join(", ")}` : "") + `. Drift up to ${mm(f.worst)} mm`);
+  if (f.touched && f.touched.length) return setTimeout(() => toast(`${f.touched.length} key${f.touched.length > 1 ? "s were" : " was"} pressed during the check and kept old settings. Run Fix it again`, true), 3000);
+  // keys that type twice only show while they move: offer the typing check right away
+  if (await ask("Check your typing now?", `Keys at rest can look fine and still type twice while you type. Type and press your game keys for ${CHECK_SECONDS} seconds; the app lists every key that typed twice and fixes it with one click.`, "Start the check", false)) {
+    if (screen === "test") startCheck(); else { checkNext = true; location.hash = "#test"; }
+  }
 };
 load(); setInterval(() => { if (!S) load(); }, 3000); liveLoop();

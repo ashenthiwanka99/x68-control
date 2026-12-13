@@ -419,6 +419,35 @@ def safe_releases(act, rel, mode):
     return [safe_release(a, r, None if m & 0x80 else dm[i]) for i, (a, r, m) in enumerate(zip(act, rel, mode))]
 
 
+RT_MIN_SENS = 105           # 1.05 mm. Rapid Trigger on a tested X68 HE (13 Dec 2026, 8000 Hz): at a 1.0 mm press point
+RT_MIN_PRESS = 150          # with 0.50-0.75 mm sensitivity, Q, 1, 2 and Ctrl fired 2-3 times per press; at a 1.5 mm
+                            # press point with 1.05 mm sensitivity, 2 extra presses in 50.
+
+
+def safe_rt(act, rtp, rtl, mode):
+    """Press point and both sensitivities of every Rapid Trigger key raised to the limits above. Returns new lists."""
+    act, rtp, rtl = list(act), list(rtp), list(rtl)
+    for i, m in enumerate(mode):
+        if m & 0x80:
+            act[i], rtp[i], rtl[i] = max(act[i], RT_MIN_PRESS), max(rtp[i], RT_MIN_SENS), max(rtl[i], RT_MIN_SENS)
+    return act, rtp, rtl
+
+
+def guard_setup(g):
+    """A setup made safe: Rapid Trigger limits, then release points. A saved setup that had to change is stored
+    again with its old version kept, so it still matches what goes on the keyboard."""
+    act, rtp, rtl = safe_rt(g["actuation"], g["rtPress"], g["rtLift"], g["mode"])
+    new = dict(g, actuation=act, rtPress=rtp, rtLift=rtl, release=safe_releases(act, g["release"], g["mode"]))
+    if not g.get("builtin") and new != g:
+        games = saved_games()
+        at = next((n for n, x in enumerate(games) if x["name"] == g["name"]), None)
+        if at is not None:
+            keep_version(games[at], force=True)
+            games[at] = new
+            save_json(GAMES, games)
+    return new
+
+
 def guard_release():
     """Keep every release point in its safe range."""
     health_check()
@@ -464,11 +493,12 @@ WASD = (14, 9, 15, 21)
 
 
 def builtin_games():
-    def make(name, act, rel, rt_keys=(), rt_act=100, snap=()):
+    def make(name, act, rel, rt_keys=(), rt_act=RT_MIN_PRESS, snap=()):
         g = {"name": name, "builtin": True, "actuation": [act] * N, "release": [rel] * N, "rtPress": [50] * N,
              "rtLift": [50] * N, "dead": [30] * N, "mode": [0] * N, "snap": [list(x) for x in snap], "rate": None}
         for i in rt_keys:
             g["actuation"][i], g["release"][i], g["mode"][i] = rt_act, rt_act - 50, 0x80
+            g["rtPress"][i] = g["rtLift"][i] = RT_MIN_SENS
         for a, b in snap:
             g["mode"][a] |= 7
             g["mode"][b] |= 7
@@ -551,7 +581,7 @@ def apply_game(name):
     if g is None:
         raise ValueError("no such setup")
     last_setup[0] = name
-    g = dict(g, release=safe_releases(g["actuation"], g["release"], g["mode"]))
+    g = guard_setup(g)
     with lock:
         for key, op in GAME_TABLES:
             if read_table(op, op != OP_MODE) != g[key]:
@@ -920,6 +950,7 @@ def state():
             "activeGame": active_game(),
             "setupOpts": setup_view(),
             "health": dict(health_state),
+            "limits": {"rtSens": RT_MIN_SENS, "rtPress": RT_MIN_PRESS, "gap": WIDE_GAP},
         }
 
 
@@ -950,6 +981,7 @@ def apply_keys(body):
                 dead[i] = max(0, min(100, int(body["dead"])))
             if "rt" in body:
                 mode[i] = (mode[i] & 0x7F) | (0x80 if body["rt"] else 0)
+        act, rtp, rtl = safe_rt(act, rtp, rtl, mode)      # Rapid Trigger within the limits that do not misfire
         rel[:] = safe_releases(act, rel, mode)            # keep every release point clear of its key's drift
         new = (act, rel, rtp, rtl, dead, mode)
         ops = (OP_ACT, OP_REL, OP_RT_PRESS, OP_RT_LIFT, OP_DEAD, OP_MODE)
@@ -1346,14 +1378,20 @@ health_state = {"time": None, "fixed": 0, "checked": 0, "keys": [], "error": Non
 
 
 def health_check():
-    """Look at every key's press and release point and repair any release point that would repeat letters."""
+    """Look at every key's press and release point and Rapid Trigger settings, and repair anything that would
+    repeat letters or fire by itself."""
     with lock:
         act, rel, mode = read_table(OP_ACT), read_table(OP_REL), read_table(OP_MODE, two_byte=False)
-        fixed = safe_releases(act, rel, mode)
-        bad = sorted(i for i in KEY_INDEXES if fixed[i] != rel[i])
-        if fixed != rel:
-            write_table(OP_REL, fixed)
+        rtp, rtl = read_table(OP_RT_PRESS), read_table(OP_RT_LIFT)
+        act2, rtp2, rtl2 = safe_rt(act, rtp, rtl, mode)
+        fixed = safe_releases(act2, rel, mode)
+        bad = sorted(i for i in KEY_INDEXES if (act2[i], fixed[i], rtp2[i], rtl2[i]) != (act[i], rel[i], rtp[i], rtl[i]))
+        for op, old, new in ((OP_ACT, act, act2), (OP_RT_PRESS, rtp, rtp2), (OP_RT_LIFT, rtl, rtl2), (OP_REL, rel, fixed)):
+            if new != old:
+                write_table(op, new)
         health_state.update(time=time.strftime("%Y-%m-%d %H:%M"), fixed=len(bad), checked=len(KEY_INDEXES), keys=bad, error=None)
+    for g in saved_games():                          # saved setups get the same repair, so they still match
+        guard_setup(g)                               # what this check leaves on the keyboard
     return health_state
 
 
@@ -1395,11 +1433,13 @@ def fix_all():
         for i in sorted(KEY_INDEXES):
             n, x, a = dm[i], {}, act[i]
             if mode[i] & 0x80:
-                need = min(150, -(-(n + 15) // 5) * 5)
+                need = max(RT_MIN_SENS, min(150, -(-(n + 15) // 5) * 5))
                 if rtp[i] < need:
                     x["rtPress"] = need
                 if rtl[i] < need:
                     x["rtLift"] = need
+                if a < RT_MIN_PRESS:
+                    a = x["actuation"] = RT_MIN_PRESS
                 r = safe_release(a, rel[i])
             else:
                 lo, gap = max(40, n + 30), max(70, n + 35)
@@ -1411,12 +1451,19 @@ def fix_all():
                 x["release"] = r
             if x:
                 per[str(i)] = x
-        out = keeping(lambda: apply_keys({"indices": [int(k) for k in per], "perKey": per})) if per else state()
+        out = keeping(lambda: apply_keys({"indices": [int(k) for k in per], "perKey": per})) if per else None
+        # every saved setup, not only the one on the keyboard: new drift readings and the Rapid Trigger limits
+        setups = [g["name"] for g in saved_games() if guard_setup(g) != g]
+        if out is None or setups:                    # setup summaries changed: read the state again
+            saved_to = out.get("savedTo") if out else None
+            out = state()
+            if saved_to:
+                out["savedTo"] = saved_to
         health_state.update(time=time.strftime("%Y-%m-%d %H:%M"), fixed=len(per), checked=len(KEY_INDEXES),
                             keys=sorted(int(k) for k in per), error=None)
         out["health"] = dict(health_state)
         out["fixall"] = {"fixed": len(per), "touched": sorted(touched), "worst": max(dm[i] for i in KEY_INDEXES),
-                         "pressMoved": sorted(int(k) for k, x in per.items() if "actuation" in x)}
+                         "pressMoved": sorted(int(k) for k, x in per.items() if "actuation" in x), "setups": setups}
         return out
 
 
